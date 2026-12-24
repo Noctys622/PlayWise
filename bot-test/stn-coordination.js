@@ -5,6 +5,14 @@ const env = process.env;
 const ids = v => (v || '').split(',').map(s=>s.trim()).filter(Boolean);
 const categories = ['legal','illegal'];
 const statuses = ['disponible','attente','repris'];
+const businessTypes=['Services publics','Automobile & garages','Restauration & bars','Commerces','Transport & logistique','Loisirs & événementiel','Immobilier','Industrie & artisanat','Médias & communication','Autres'];
+const typeOf = r => (typeof r.businessType==='string'&&r.businessType.trim())||'Autres';
+function normalizedType(value,records){
+  const clean=String(value??'').replace(/\s+/g,' ').trim().slice(0,60)||'Autres';
+  const known=[...businessTypes,...records.filter(r=>r.category==='legal').map(typeOf)];
+  return known.find(t=>t.toLocaleLowerCase('fr')===clean.toLocaleLowerCase('fr'))||clean;
+}
+
 const labels = {legal:'Entreprises',illegal:'Groupes illégaux',disponible:'Disponible',attente:'En attente',repris:'Repris'};
 const marker = 'STN_COORDINATION_PRIVATE_V1';
 const empty = () => ({records:[],history:[],targets:{},coordination:''});
@@ -96,11 +104,21 @@ function embedFor(state,category){
   const rows=state.records.filter(r=>r.category===category);let embeds=[];
   const esc=s=>s.replace(/[\\*_~`|>]/g,'\\$&').replace(/@/g,'＠');
   const chunks=[];let current='';
-  for(const status of statuses){
-    const list=rows.filter(r=>r.status===status);
-    const lines=['**'+({disponible:'🟢',attente:'🟠',repris:'🔴'}[status])+' '+labels[status]+' ('+list.length+')**',...list.map(r=>'• '+esc(r.name))];
-    for(const line of lines){if(current.length+line.length>3500){chunks.push(current);current='';}current+=(current?'\n':'')+line;}
-    current+='\n';
+  const statusIcons={disponible:'🟢',attente:'🟠',repris:'🔴'};
+  function append(lines){for(const line of lines){if(current.length+line.length>3500){chunks.push(current);current='';}current+=(current?'\n':'')+line;}current+='\n';}
+  if(category==='legal'){
+    append(['🟢 Disponible · 🟠 En attente · 🔴 Repris']);
+    const ordered=[...new Set([...businessTypes.filter(t=>t!=='Autres'),...rows.map(typeOf).filter(t=>t!=='Autres'),'Autres'])];
+    for(const type of ordered){
+      const list=rows.filter(r=>typeOf(r)===type);if(!list.length)continue;
+      append(['**'+esc(type)+' ('+list.length+')**',...list.sort((a,b)=>statuses.indexOf(a.status)-statuses.indexOf(b.status)||a.name.localeCompare(b.name,'fr')).map(r=>statusIcons[r.status]+' '+esc(r.name))]);
+    }
+    if(!rows.length)append(['Aucune entreprise enregistrée.']);
+  }else{
+    for(const status of statuses){
+      const list=rows.filter(r=>r.status===status);
+      append(['**'+statusIcons[status]+' '+labels[status]+' ('+list.length+')**',...list.map(r=>'• '+esc(r.name))]);
+    }
   }
   if(current)chunks.push(current);
   for(let i=0;i<chunks.length;i++)embeds.push(new EmbedBuilder().setColor(0x407BFF).setTitle(labels[category]+' à reprendre'+(i?' · suite':'')).setDescription(chunks[i]).setFooter({text:'STN • Coordination'}).setTimestamp());
@@ -176,7 +194,7 @@ async function route(client,req,res){
           const discordId=max(b.discordId,20);if(discordId&&!validId(discordId))throw error(400,'Identifiant Discord invalide.');
           if(!old&&state.records.length>=100)throw error(400,'Limite de 100 éléments atteinte.');
           if(state.records.some(r=>r.category===category&&r.id!==old?.id&&r.name.toLowerCase()===name.toLowerCase()))throw error(400,'Ce nom existe déjà.');
-          const r={id:old?.id||crypto.randomUUID(),category,name,status:b.status,owner:max(b.owner,100),manager:max(b.manager,100),discordId,notes:max(b.notes,2000),updatedAt:new Date().toISOString(),updatedBy:user.name};
+          const r={id:old?.id||crypto.randomUUID(),category,name,...(category==='legal'?{businessType:normalizedType(b.businessType??old?.businessType,state.records)}:{}),status:b.status,owner:max(b.owner,100),manager:max(b.manager,100),discordId,notes:max(b.notes,2000),updatedAt:new Date().toISOString(),updatedBy:user.name};
           if(old)state.records[state.records.indexOf(old)]=r;else state.records.push(r);
           recordLog(state,user,category,old?'Modification ('+labels[r.status]+')':'Ajout',name);
         }else throw error(400,'Action inconnue.');
@@ -243,3 +261,4 @@ async function checkStorage(client){
   }
 }
 module.exports={handle,route,checkStorage};
+
