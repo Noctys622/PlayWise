@@ -1,4 +1,5 @@
 const http = require('http');
+const stnCoordination = require('./stn-coordination');
 const lsBackup = require('./ls-backup');
 const tempBackup = require('./temp-backup');
 const uploadBackup = require('./upload-backup');
@@ -44,7 +45,10 @@ const client = new Client({
   }
 });
 
+stnCoordination.attach(client);
+
 const server = http.createServer((req, res) => {
+  if (req.url?.startsWith('/stn/')) return void stnCoordination.route(client, req, res);
   const ready = client.isReady();
   const healthCheck = req.url?.split('?')[0] === '/healthz';
   res.writeHead(healthCheck && !ready ? 503 : 200, {
