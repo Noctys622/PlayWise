@@ -5,6 +5,14 @@ const env = process.env;
 const ids = v => (v || '').split(',').map(s=>s.trim()).filter(Boolean);
 const categories = ['legal','illegal'];
 const statuses = ['disponible','attente','repris'];
+const groupTypes=['Groupe','Organisation','Cartel'];
+const groupTypeOf=r=>groupTypes.find(t=>t.localeCompare(String(r.groupType||''),'fr',{sensitivity:'base'})===0)||'À classer';
+function normalizedGroupType(value){
+  if(!value)return '';
+  const t=groupTypes.find(t=>t.localeCompare(String(value).trim(),'fr',{sensitivity:'base'})===0);
+  if(!t)throw error(400,'Catégorie illégale invalide.');
+  return t;
+}
 const businessTypes=['État','Services publics','Automobile & garages','Restauration & bars','Commerces','Transport & logistique','Loisirs & événementiel','Immobilier','Industrie & artisanat','Médias & communication','Autres'];
 const typeOf = r => {const raw=(typeof r.businessType==='string'&&r.businessType.trim())||'Autres';return businessTypes.find(t=>t.localeCompare(raw,'fr',{sensitivity:'base'})===0)||raw;};
 function normalizedType(value,records){
@@ -115,10 +123,12 @@ function embedFor(state,category){
     }
     if(!rows.length)append(['Aucune entreprise enregistrée.']);
   }else{
-    for(const status of statuses){
-      const list=rows.filter(r=>r.status===status);
-      append(['**'+statusIcons[status]+' '+labels[status]+' ('+list.length+')**',...list.map(r=>'• '+esc(r.name))]);
+    append(['🟢 Disponible · 🟠 En attente · 🔴 Repris']);
+    for(const type of [...groupTypes,'À classer']){
+      const list=rows.filter(r=>groupTypeOf(r)===type);if(!list.length)continue;
+      append(['**'+esc(type)+' ('+list.length+')**',...list.sort((a,b)=>statuses.indexOf(a.status)-statuses.indexOf(b.status)||a.name.localeCompare(b.name,'fr')).map(r=>statusIcons[r.status]+' '+esc(r.name))]);
     }
+    if(!rows.length)append(['Aucun groupe enregistré.']);
   }
   if(current)chunks.push(current);
   for(let i=0;i<chunks.length;i++)embeds.push(new EmbedBuilder().setColor(0x407BFF).setTitle(labels[category]+' à reprendre'+(i?' · suite':'')).setDescription(chunks[i]).setFooter({text:'STN • Coordination'}).setTimestamp());
@@ -194,7 +204,7 @@ async function route(client,req,res){
           const discordId=max(b.discordId,20);if(discordId&&!validId(discordId))throw error(400,'Identifiant Discord invalide.');
           if(!old&&state.records.length>=100)throw error(400,'Limite de 100 éléments atteinte.');
           if(state.records.some(r=>r.category===category&&r.id!==old?.id&&r.name.toLowerCase()===name.toLowerCase()))throw error(400,'Ce nom existe déjà.');
-          const r={id:old?.id||crypto.randomUUID(),category,name,...(category==='legal'?{businessType:normalizedType(b.businessType??old?.businessType,state.records)}:{}),status:b.status,owner:max(b.owner,100),manager:max(b.manager,100),discordId,notes:max(b.notes,2000),updatedAt:new Date().toISOString(),updatedBy:user.name};
+          const r={id:old?.id||crypto.randomUUID(),category,name,...(category==='legal'?{businessType:normalizedType(b.businessType??old?.businessType,state.records)}:{groupType:normalizedGroupType(b.groupType??old?.groupType)}),status:b.status,owner:max(b.owner,100),manager:max(b.manager,100),discordId,notes:max(b.notes,2000),updatedAt:new Date().toISOString(),updatedBy:user.name};
           if(old)state.records[state.records.indexOf(old)]=r;else state.records.push(r);
           recordLog(state,user,category,old?'Modification ('+labels[r.status]+')':'Ajout',name);
         }else throw error(400,'Action inconnue.');
@@ -261,4 +271,5 @@ async function checkStorage(client){
   }
 }
 module.exports={handle,route,checkStorage};
+
 
