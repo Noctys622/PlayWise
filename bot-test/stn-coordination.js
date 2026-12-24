@@ -5,12 +5,12 @@ const env = process.env;
 const ids = v => (v || '').split(',').map(s=>s.trim()).filter(Boolean);
 const categories = ['legal','illegal'];
 const statuses = ['disponible','attente','repris'];
-const businessTypes=['Services publics','Automobile & garages','Restauration & bars','Commerces','Transport & logistique','Loisirs & événementiel','Immobilier','Industrie & artisanat','Médias & communication','Autres'];
-const typeOf = r => (typeof r.businessType==='string'&&r.businessType.trim())||'Autres';
+const businessTypes=['État','Services publics','Automobile & garages','Restauration & bars','Commerces','Transport & logistique','Loisirs & événementiel','Immobilier','Industrie & artisanat','Médias & communication','Autres'];
+const typeOf = r => {const raw=(typeof r.businessType==='string'&&r.businessType.trim())||'Autres';return businessTypes.find(t=>t.localeCompare(raw,'fr',{sensitivity:'base'})===0)||raw;};
 function normalizedType(value,records){
   const clean=String(value??'').replace(/\s+/g,' ').trim().slice(0,60)||'Autres';
   const known=[...businessTypes,...records.filter(r=>r.category==='legal').map(typeOf)];
-  return known.find(t=>t.toLocaleLowerCase('fr')===clean.toLocaleLowerCase('fr'))||clean;
+  return known.find(t=>t.localeCompare(clean,'fr',{sensitivity:'base'})===0)||clean;
 }
 
 const labels = {legal:'Entreprises',illegal:'Groupes illégaux',disponible:'Disponible',attente:'En attente',repris:'Repris'};
