@@ -19,7 +19,22 @@ const sign = value => {const p=Buffer.from(JSON.stringify(value)).toString('base
 const verify = raw => {try{const [p,m]=raw.split('.');if(!eq(m,crypto.createHmac('sha256',secret()).update(p).digest('base64url')))return null;const v=JSON.parse(Buffer.from(p,'base64url'));return v.exp>Date.now()?v:null;}catch{return null;}};
 const cookies = req => Object.fromEntries((req.headers.cookie||'').split(';').map(s=>s.trim().split(/=(.*)/s)).filter(x=>x[0]&&x[1]!==undefined).map(([k,v])=>[k,v]));
 const cookie = (k,v,age) => k+'='+v+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age;
-const configured = () => Boolean(env.STN_ORIGIN && env.STN_CLIENT_ID && env.STN_CLIENT_SECRET && secret()?.length>=32 && env.STN_STORAGE_SECRET?.length>=32 && env.STN_STORAGE_CHANNEL_ID && ids(env.STN_COORDINATOR_IDS).length);
+const configured = () => Boolean(env.STN_ORIGIN && secret()?.length>=32 && ids(env.STN_COORDINATOR_IDS).length);
+const oauthConfigured = () => configured() && Boolean(env.STN_CLIENT_ID && env.STN_CLIENT_SECRET);
+const storageConfigured = () => Boolean(env.STN_STORAGE_SECRET?.length>=32 && env.STN_STORAGE_CHANNEL_ID);
+const loginCodes = new Map();
+const codeDigest = code => crypto.createHash('sha256').update(code).digest('hex');
+function pruneCodes(){for(const [k,v] of loginCodes)if(v.exp<=Date.now())loginCodes.delete(k);}
+function createCode(user){
+  pruneCodes();
+  for(const [k,v] of loginCodes)if(v.id===user.id)loginCodes.delete(k);
+  if(loginCodes.size>=1000)throw error(429,'Trop de demandes. Réessaie dans quelques minutes.');
+  const code=crypto.randomBytes(16).toString('hex');
+  loginCodes.set(codeDigest(code),{id:user.id,name:user.globalName||user.username,exp:Date.now()+5*60000});
+  return code;
+}
+function sessionCookie(user){return cookie('stn_session',sign({id:user.id,name:user.name,exp:Date.now()+8*3600000}),28800);}
+
 const json = (res,status,value) => {res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
 const redirect = (res,url,ck) => {res.writeHead(302,{Location:url,'Cache-Control':'no-store',...(ck?{'Set-Cookie':ck}:{})});res.end();};
 async function body(req){let s='';for await(const chunk of req){s+=chunk;if(s.length>20000)throw error(413,'Requête trop grande');}try{return JSON.parse(s||'{}');}catch{throw error(400,'JSON invalide');}}
@@ -49,6 +64,7 @@ function unseal(payload){
   }catch{throw error(503,'Impossible de déchiffrer le stockage STN.');}
 }
 async function storage(client){
+  if(!storageConfigured())throw error(503,'Le salon privé de stockage STN doit être configuré.');
   const c=await client.channels.fetch(env.STN_STORAGE_CHANNEL_ID).catch(()=>null);
   if(!c?.isTextBased()||!c.guild||!c.messages||!c.send)throw error(503,'Salon de stockage STN introuvable.');
   if(c.permissionsFor(c.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel))throw error(503,'Le salon de stockage doit être privé.');
@@ -92,14 +108,16 @@ function view(state,a,user){return {user:{...user,...a},records:state.records.fi
 async function route(client,req,res){
   try{
     const url=new URL(req.url,'http://localhost');const path=url.pathname;
-    if(path==='/stn/status')return json(res,200,{configured:configured(),online:client.isReady()});
+    if(path==='/stn/status')return json(res,200,{configured:configured(),online:client.isReady(),oauth:oauthConfigured(),storage:storageConfigured()});
     if(!configured()||!client.isReady())throw error(503,'Connexion Discord en cours de configuration.');
     const origin=env.STN_ORIGIN.replace(/\/$/,'');
     if(path==='/stn/login'&&req.method==='GET'){
+      if(!oauthConfigured())return redirect(res,origin+'/?login=code');
       const state=crypto.randomBytes(24).toString('base64url');const p=new URLSearchParams({client_id:env.STN_CLIENT_ID,response_type:'code',redirect_uri:origin+'/stn/callback',scope:'identify',state});
       return redirect(res,'https://discord.com/oauth2/authorize?'+p,cookie('stn_oauth',sign({state,exp:Date.now()+600000}),600));
     }
     if(path==='/stn/callback'&&req.method==='GET'){
+      if(!oauthConfigured())throw error(503,'OAuth Discord non configuré. Utilise /connexion.');
       const c=verify(cookies(req).stn_oauth||'');if(!c||!eq(c.state,url.searchParams.get('state'))||!url.searchParams.get('code'))throw error(403,'Connexion invalide. Relance la connexion.');
       const tokenRes=await fetch('https://discord.com/api/v10/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:env.STN_CLIENT_ID,client_secret:env.STN_CLIENT_SECRET,grant_type:'authorization_code',code:url.searchParams.get('code'),redirect_uri:origin+'/stn/callback'}),signal:AbortSignal.timeout(10000)});
       if(!tokenRes.ok)throw error(403,'Discord a refusé la connexion.');
@@ -110,10 +128,27 @@ async function route(client,req,res){
       return redirect(res,origin+'/',[cookie('stn_oauth','',0),cookie('stn_session',sign({id:u.id,name:u.global_name||u.username,exp:Date.now()+8*3600000}),28800)]);
     }
     if(req.method!=='GET'&&req.headers.origin!==origin)throw error(403,'Origine non autorisée.');
+    if(path==='/stn/code'&&req.method==='POST'){
+      const input=await body(req);
+      const code=typeof input.code==='string'?input.code.trim().toLowerCase():'';
+      if(!/^[a-f0-9]{32}$/.test(code))throw error(400,'Code invalide. Utilise /connexion sur Discord.');
+      pruneCodes(); const key=codeDigest(code);const pending=loginCodes.get(key);
+      if(!pending)throw error(401,'Code expiré, invalide ou déjà utilisé. Relance /connexion.');
+      // Consume before any async work; simultaneous requests cannot reuse the same code.
+      loginCodes.delete(key);
+      const a=await access(client,pending.id);
+      if(!a.categories.length)throw error(403,'Aucun accès STN.');
+      res.setHeader('Set-Cookie',sessionCookie(pending));
+      return json(res,200,{ok:true});
+    }
     if(path==='/stn/logout'&&req.method==='POST'){res.setHeader('Set-Cookie',cookie('stn_session','',0));return json(res,200,{ok:true});}
     const user=verify(cookies(req).stn_session||'');if(!user)throw error(401,'Connexion requise.');
     const a=await access(client,user.id);if(!a.categories.length)throw error(403,'Aucun accès STN.');
-    if(path==='/stn/data'&&req.method==='GET')return json(res,200,await exclusive(async()=>view((await storage(client)).state,a,user)));
+    if(path==='/stn/data'&&req.method==='GET'){
+      if(!storageConfigured())return json(res,200,{...view(empty(),a,user),setupRequired:true,setupMessage:'Salon privé de stockage non configuré.'});
+      try{return json(res,200,await exclusive(async()=>view((await storage(client)).state,a,user)));}
+      catch(e){return json(res,200,{...view(empty(),a,user),setupRequired:true,setupMessage:e.status?e.message:'Stockage inaccessible. Vérifie les permissions du bot.'});}
+    }
     if(path==='/stn/action'&&req.method==='POST'){
       const b=await body(req);
       return json(res,200,await exclusive(async()=>{
@@ -139,11 +174,19 @@ async function route(client,req,res){
   }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Erreur interne STN. Réessaie.'});if(!e.status)console.error('[STN]',e.message);}
 }
 async function handle(client,i){
-  if(!i.isChatInputCommand()||!categories.includes(i.commandName))return false;
+  if(!i.isChatInputCommand()||(!categories.includes(i.commandName)&&i.commandName!=='connexion'))return false;
   const category=i.commandName;
   await i.deferReply({ephemeral:true});
   try{
     if(!configured())throw error(503,'La coordination STN doit encore être configurée.');
+    if(category==='connexion'){
+      const a=await access(client,i.user.id);
+      if(!a.categories.length)throw error(403,'Ton compte n’a pas accès à Coordination STN.');
+      const code=createCode(i.user);
+      await i.editReply({content:'🔐 **Connexion à Coordination STN**\nCopie ce code dans https://coordinationstn.vercel.app. Valable 5 minutes, une seule utilisation. Ne partage jamais ce code avec quelqu’un.\n`'+code+'`',allowedMentions:{parse:[]}});
+      return true;
+    }
+    if(!storageConfigured())throw error(503,'Le salon privé de stockage STN doit être configuré.');
     if(i.guildId!==env['STN_'+category.toUpperCase()+'_GUILD_ID'])throw error(403,'Cette commande est réservée au Discord STN correspondant.');
     const a=await access(client,i.user.id);
     if(!a.categories.includes(category))throw error(403,'Accès réservé au staff autorisé.');
@@ -169,4 +212,9 @@ async function handle(client,i){
   }catch(e){await i.editReply({content:e.status?e.message:'Publication impossible. Vérifie les permissions du bot.'}).catch(()=>{});}
   return true;
 }
-module.exports={handle,route};
+async function checkStorage(client){
+  if(!storageConfigured())return console.log('[STN] Salon de stockage non configuré.');
+  try{await exclusive(()=>storage(client));console.log('[STN] Salon de stockage privé accessible.');}
+  catch(e){console.warn('[STN] Stockage indisponible :',e.status?e.message:'permissions du bot à vérifier.');}
+}
+module.exports={handle,route,checkStorage};
