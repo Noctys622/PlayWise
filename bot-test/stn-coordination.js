@@ -5,11 +5,12 @@ const env = process.env;
 const ids = v => (v || '').split(',').map(s=>s.trim()).filter(Boolean);
 const categories = ['legal','illegal'];
 const statuses = ['disponible','attente','repris'];
-const groupTypes=['Groupe','Organisation','Cartel'];
-const groupTypeOf=r=>groupTypes.find(t=>t.localeCompare(String(r.groupType||''),'fr',{sensitivity:'base'})===0)||'À classer';
+const groupTypes=['Gang','Organisation','Cartel'];
+const canonicalGroupType=value=>String(value||'').trim().localeCompare('Groupe','fr',{sensitivity:'base'})===0?'Gang':String(value||'').trim();
+const groupTypeOf=r=>groupTypes.find(t=>t.localeCompare(canonicalGroupType(r.groupType),'fr',{sensitivity:'base'})===0)||'À classer';
 function normalizedGroupType(value){
   if(!value)return '';
-  const t=groupTypes.find(t=>t.localeCompare(String(value).trim(),'fr',{sensitivity:'base'})===0);
+  const t=groupTypes.find(t=>t.localeCompare(canonicalGroupType(value),'fr',{sensitivity:'base'})===0);
   if(!t)throw error(400,'Catégorie illégale invalide.');
   return t;
 }
