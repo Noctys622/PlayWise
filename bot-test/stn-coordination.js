@@ -103,7 +103,7 @@ function embedFor(state,category){
     current+='\n';
   }
   if(current)chunks.push(current);
-  for(let i=0;i<chunks.length;i++)embeds.push(new EmbedBuilder().setColor(category==='legal'?0x22C55E:0xA855F7).setTitle(labels[category]+' à reprendre'+(i?' · suite':'')).setDescription(chunks[i]).setFooter({text:'STN • Coordination'}).setTimestamp());
+  for(let i=0;i<chunks.length;i++)embeds.push(new EmbedBuilder().setColor(0x407BFF).setTitle(labels[category]+' à reprendre'+(i?' · suite':'')).setDescription(chunks[i]).setFooter({text:'STN • Coordination'}).setTimestamp());
   if(embeds.reduce((sum,e)=>sum+e.data.description.length+e.data.title.length+40,0)>5900||embeds.length>10)throw error(400,'Liste trop longue pour un embed Discord.');
   return {embeds,allowedMentions:{parse:[]}};
 }
@@ -229,7 +229,7 @@ async function handle(client,i){
 }
 async function checkStorage(client){
   if(!storageConfigured())return console.log('[STN] Salon de stockage non configuré.');
-  try{await exclusive(()=>storage(client));console.log('[STN] Salon de stockage privé accessible.');}
+  try{await exclusive(async()=>{const store=await storage(client);console.log('[STN] Salon de stockage privé accessible.');for(const key of categories){if(store.state.targets[key])console.log('[STN] Embed '+key+' : '+await sync(client,store.state,key));}});}
   catch(e){console.warn('[STN] Stockage indisponible :',e.status?e.message:'permissions du bot à vérifier.');}
   for(const key of categories){
     const target=categoryChannelId(key);if(!target)continue;
