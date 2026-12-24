@@ -138,25 +138,35 @@ async function route(client,req,res){
     throw error(404,'Route inconnue.');
   }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Erreur interne STN. Réessaie.'});if(!e.status)console.error('[STN]',e.message);}
 }
-function attach(client){
-  client.on('messageCreate',async m=>{
-    if(m.author.bot||!m.guild||!['+legal','+illegal'].includes(m.content.trim().toLowerCase()))return;
-    if(!configured())return;
-    const category=m.content.trim().toLowerCase().slice(1);
-    if(m.guild.id!==env['STN_'+category.toUpperCase()+'_GUILD_ID'])return;
-    try{
-      const a=await access(client,m.author.id);if(!a.categories.includes(category))return;
-      if(m.channel.id===env.STN_STORAGE_CHANNEL_ID)throw error(400,'Choisis un salon de publication différent.');
-      await exclusive(async()=>{
-        const store=await storage(client);
-        const old=store.state.targets[category];
-        if(old){const previous=await client.channels.fetch(old.channel).catch(()=>null);const msg=await previous?.messages?.fetch(old.message).catch(()=>null);if(msg&&msg.author.id===client.user.id){if(old.channel===m.channel.id){await msg.edit(embedFor(store.state,category));await m.reply('Embed STN synchronisé.');return;}throw error(400,'Un embed existe déjà dans un autre salon.');}}
-        const sent=await m.channel.send(embedFor(store.state,category));
-        store.state.targets[category]={channel:sent.channelId,message:sent.id};
-        recordLog(store.state,{id:m.author.id,name:m.author.username},category,'Publication embed',labels[category]);
-        try{await persist(store);}catch(e){await sent.delete().catch(()=>{});throw e;}
-      });
-    }catch(e){await m.reply(e.status?e.message:'Publication impossible. Vérifie les permissions du bot.').catch(()=>{});}
-  });
+async function handle(client,i){
+  if(!i.isChatInputCommand()||!categories.includes(i.commandName))return false;
+  const category=i.commandName;
+  await i.deferReply({ephemeral:true});
+  try{
+    if(!configured())throw error(503,'La coordination STN doit encore être configurée.');
+    if(i.guildId!==env['STN_'+category.toUpperCase()+'_GUILD_ID'])throw error(403,'Cette commande est réservée au Discord STN correspondant.');
+    const a=await access(client,i.user.id);
+    if(!a.categories.includes(category))throw error(403,'Accès réservé au staff autorisé.');
+    if(!i.channel?.send||i.channel.id===env.STN_STORAGE_CHANNEL_ID)throw error(400,'Choisis un salon de publication différent.');
+    const message=await exclusive(async()=>{
+      const store=await storage(client);
+      const old=store.state.targets[category];
+      if(old){
+        const previous=await client.channels.fetch(old.channel).catch(()=>null);
+        const msg=await previous?.messages?.fetch(old.message).catch(()=>null);
+        if(msg&&msg.author.id===client.user.id){
+          if(old.channel===i.channel.id){await msg.edit(embedFor(store.state,category));return 'Embed STN synchronisé.';}
+          throw error(400,'Un embed existe déjà dans un autre salon.');
+        }
+      }
+      const sent=await i.channel.send(embedFor(store.state,category));
+      store.state.targets[category]={channel:sent.channelId,message:sent.id};
+      recordLog(store.state,{id:i.user.id,name:i.user.username},category,'Publication embed',labels[category]);
+      try{await persist(store);}catch(e){await sent.delete().catch(()=>{});throw e;}
+      return 'Embed STN publié. Il sera actualisé automatiquement.';
+    });
+    await i.editReply({content:message});
+  }catch(e){await i.editReply({content:e.status?e.message:'Publication impossible. Vérifie les permissions du bot.'}).catch(()=>{});}
+  return true;
 }
-module.exports={attach,route};
+module.exports={handle,route};
