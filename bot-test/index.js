@@ -489,6 +489,7 @@ function buildTicketPanel() {
 }
 
 const commands = [
+  new SlashCommandBuilder().setName('connexion').setDescription('Génère un code privé pour se connecter à Coordination STN'),
   new SlashCommandBuilder().setName('legal').setDescription('Publie ou actualise les entreprises à reprendre de STN'),
   new SlashCommandBuilder().setName('illegal').setDescription('Publie ou actualise les groupes illégaux de STN'),
   reviews.command,
@@ -603,6 +604,7 @@ lsFeatures.attach(client);
 atlas.attach(client);
 client.once(Events.ClientReady, async () => {
   console.log('[DISCORD] Connecté en tant que', client.user.tag);
+  void stnCoordination.checkStorage(client);
   client.user.setPresence({
     activities: [{ name: 'At your service', type: ActivityType.Playing }],
     status: 'online'
