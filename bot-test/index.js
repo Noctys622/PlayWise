@@ -45,8 +45,6 @@ const client = new Client({
   }
 });
 
-stnCoordination.attach(client);
-
 const server = http.createServer((req, res) => {
   if (req.url?.startsWith('/stn/')) return void stnCoordination.route(client, req, res);
   const ready = client.isReady();
@@ -491,6 +489,8 @@ function buildTicketPanel() {
 }
 
 const commands = [
+  new SlashCommandBuilder().setName('legal').setDescription('Publie ou actualise les entreprises à reprendre de STN'),
+  new SlashCommandBuilder().setName('illegal').setDescription('Publie ou actualise les groupes illégaux de STN'),
   reviews.command,
   lsBackup.command,
   tempBackup.command,
@@ -625,6 +625,7 @@ client.on('guildCreate', async guild => {
 
 async function handleInteraction(interaction) {
   try {
+    if (await stnCoordination.handle(client, interaction)) return;
     if ((interaction.isChatInputCommand() && ['ticket', 'autorole'].includes(interaction.commandName)) ||
         (interaction.isButton() && ['atlas_ticket_open', 'atlas_ticket_close'].includes(interaction.customId)) ||
         (interaction.isStringSelectMenu() && interaction.customId === 'atlas_ticket_service')) {
