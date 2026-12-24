@@ -38,12 +38,24 @@ function sessionCookie(user){return cookie('stn_session',sign({id:user.id,name:u
 const json = (res,status,value) => {res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
 const redirect = (res,url,ck) => {res.writeHead(302,{Location:url,'Cache-Control':'no-store',...(ck?{'Set-Cookie':ck}:{})});res.end();};
 async function body(req){let s='';for await(const chunk of req){s+=chunk;if(s.length>20000)throw error(413,'Requête trop grande');}try{return JSON.parse(s||'{}');}catch{throw error(400,'JSON invalide');}}
+const categoryChannelId = key => env['STN_'+key.toUpperCase()+'_CHANNEL_ID'];
+async function categoryGuildId(client,key){
+  const channelId=categoryChannelId(key);
+  if(channelId){
+    const channel=await client.channels.fetch(channelId).catch(()=>null);
+    if(!channel?.guildId||!channel?.isTextBased()||!channel.send)return null;
+    const configuredGuild=env['STN_'+key.toUpperCase()+'_GUILD_ID'];
+    return !configuredGuild||configuredGuild===channel.guildId?channel.guildId:null;
+  }
+  return env['STN_'+key.toUpperCase()+'_GUILD_ID']||null;
+}
 async function access(client,userId){
   if(ids(env.STN_COORDINATOR_IDS).includes(userId))return {admin:true,categories};
   const allowed=[];
   for(const key of categories){
-    const guildId=env['STN_'+key.toUpperCase()+'_GUILD_ID'];const roles=ids(env['STN_'+key.toUpperCase()+'_ROLE_IDS']);
-    if(!guildId||!roles.length)continue;
+    const roles=ids(env['STN_'+key.toUpperCase()+'_ROLE_IDS']);
+    if(!roles.length)continue;
+    const guildId=await categoryGuildId(client,key);if(!guildId)continue;
     const guild=await client.guilds.fetch(guildId).catch(()=>null);
     const member=await guild?.members.fetch({user:userId,force:true}).catch(()=>null);
     if(member && roles.some(role=>member.roles.cache.has(role)))allowed.push(key);
@@ -98,7 +110,8 @@ function embedFor(state,category){
 async function sync(client,state,category){
   const target=state.targets[category];if(!target)return 'non configuré';
   try{
-    const ch=await client.channels.fetch(target.channel);if(ch.guildId!==env['STN_'+category.toUpperCase()+'_GUILD_ID'])throw Error('Serveur incorrect');
+    const configuredChannel=categoryChannelId(category);if(configuredChannel&&target.channel!==configuredChannel)throw Error('Salon incorrect');
+    const ch=await client.channels.fetch(target.channel);if(ch.guildId!==await categoryGuildId(client,category))throw Error('Serveur incorrect');
     const m=await ch.messages.fetch(target.message);if(m.author.id!==client.user.id)throw Error('Message incorrect');
     await m.edit(embedFor(state,category));return 'synchronisé';
   }catch{return 'échec — relancer la synchronisation';}
@@ -187,14 +200,16 @@ async function handle(client,i){
       return true;
     }
     if(!storageConfigured())throw error(503,'Le salon privé de stockage STN doit être configuré.');
-    if(i.guildId!==env['STN_'+category.toUpperCase()+'_GUILD_ID'])throw error(403,'Cette commande est réservée au Discord STN correspondant.');
+    const configuredChannel=categoryChannelId(category);
+    if(configuredChannel&&i.channelId!==configuredChannel)throw error(403,'Utilise cette commande dans le salon STN prévu : <#'+configuredChannel+'>.');
+    if(i.guildId!==await categoryGuildId(client,category))throw error(403,'Cette commande est réservée au Discord STN correspondant.');
     const a=await access(client,i.user.id);
     if(!a.categories.includes(category))throw error(403,'Accès réservé au staff autorisé.');
     if(!i.channel?.send||i.channel.id===env.STN_STORAGE_CHANNEL_ID)throw error(400,'Choisis un salon de publication différent.');
     const message=await exclusive(async()=>{
       const store=await storage(client);
       const old=store.state.targets[category];
-      if(old){
+      if(old&&(!configuredChannel||old.channel===configuredChannel)){
         const previous=await client.channels.fetch(old.channel).catch(()=>null);
         const msg=await previous?.messages?.fetch(old.message).catch(()=>null);
         if(msg&&msg.author.id===client.user.id){
@@ -216,5 +231,15 @@ async function checkStorage(client){
   if(!storageConfigured())return console.log('[STN] Salon de stockage non configuré.');
   try{await exclusive(()=>storage(client));console.log('[STN] Salon de stockage privé accessible.');}
   catch(e){console.warn('[STN] Stockage indisponible :',e.status?e.message:'permissions du bot à vérifier.');}
+  for(const key of categories){
+    const target=categoryChannelId(key);if(!target)continue;
+    try{
+      const ch=await client.channels.fetch(target);
+      const perms=ch?.permissionsFor?.(client.user);
+      const guildId=await categoryGuildId(client,key);
+      const canPublish=Boolean(perms?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks]));
+      console.log('[STN] Salon '+key+' : '+(guildId?'accessible, serveur '+guildId:'inaccessible')+' ; publication '+(canPublish?'autorisée':'à vérifier'));
+    }catch{console.warn('[STN] Salon '+key+' inaccessible.');}
+  }
 }
 module.exports={handle,route,checkStorage};
